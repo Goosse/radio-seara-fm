@@ -1,7 +1,7 @@
 //Somehow I need to get a build tag built into thise serviceworker file, because caches will only be updated if this file changes.
 
-const buildTag = "20261218173615";
-const precachedResources = ["/", "/algemas-quebradas/", "/recursos/capas/semmarca/algemas-quebradas.webp", "/culto-ice-nova-russas/", "/recursos/capas/semmarca/culto-ice-nova-russas.webp", "/familia-bencao-de-deus/", "/recursos/capas/semmarca/familia-bencao-de-deus.webp", "/jornal-seara/", "/recursos/capas/semmarca/jornal-seara.webp", "/ligado-na-verdade/", "/recursos/capas/semmarca/ligado-na-verdade.webp", "/minha-historia/", "/recursos/capas/semmarca/minha-historia.webp", "/seara-esporte-clube/", "/recursos/capas/semmarca/seara-esporte-clube.webp", "/parceiros/", "/a-esposa-por-tras/", "/baixar-minha-historia/", "/baixar-algemas-quebradas/", "/minha-lista/", "/programacao/", "/styles.css"];
+const buildTag = "20261219195816";
+const precachedResources = ["/", "/algemas-quebradas/", "/recursos/capas/semmarca/algemas-quebradas.webp", "/culto-ice-nova-russas/", "/recursos/capas/semmarca/culto-ice-nova-russas.webp", "/familia-bencao-de-deus/", "/recursos/capas/semmarca/familia-bencao-de-deus.webp", "/jornal-seara/", "/recursos/capas/semmarca/jornal-seara.webp", "/ligado-na-verdade/", "/recursos/capas/semmarca/ligado-na-verdade.webp", "/minha-historia/", "/recursos/capas/semmarca/minha-historia.webp", "/seara-esporte-clube/", "/recursos/capas/semmarca/seara-esporte-clube.webp", "/baixar-minha-historia/", "/minha-lista/", "/programacao/", "/baixar-algemas-quebradas/", "/a-esposa-por-tras/", "/parceiros/", "/styles.css"];
 const origin = new URL(location).origin;
 
 // Live streams should never be cached - they're real-time and constantly changing
@@ -154,8 +154,11 @@ self.addEventListener("fetch", (event) => {
         return;
     }
 
-    // Analytics must always hit the network and must never be cached.
-    if (event.request.url.indexOf('/api/') !== -1) {
+    // Analytics and the Meta pixel must always hit the network.
+    if (event.request.url.indexOf('/api/') !== -1
+        || event.request.url.indexOf('facebook.com') !== -1
+        || event.request.url.indexOf('facebook.net') !== -1
+        || event.request.url.indexOf('fbcdn.net') !== -1) {
         event.respondWith(fetch(event.request));
         return;
     }

@@ -82,7 +82,8 @@ function isInternalLink(url) {
 }
 
 //Mark: Analytics
-// Daily totals only. No cookies or IDs. Local/LAN posts to the dev server on :8098.
+// Daily totals, plus a per-phone id for ad links (?c=ceu-azul, sertao-verde,
+// amor-maior, forro-do-lima). Local/LAN posts to the dev server on :8098.
 const EPISODE_MILESTONES = [
     [0.25, 'episodio_25'],
     [0.5, 'episodio_50'],
@@ -106,18 +107,71 @@ function analyticsEndpoint(path = '/api/evento') {
     return isLocalPreview() ? 'http://127.0.0.1:8098' + path : path;
 }
 
-function track(name, props = {}) {
+const CAMPAIGN_KEY = 'searaCampaign';
+const VISITOR_KEY = 'searaVisitor';
+const CAMPAIGN_MS = 7 * 24 * 60 * 60 * 1000;
+
+function cookieValue(name) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = document.cookie.match(new RegExp('(?:^|; )' + escaped + '=([^;]*)'));
+    return match ? decodeURIComponent(match[1]) : '';
+}
+
+function fallbackVisitorId() {
+    const bytes = new Uint8Array(16);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+}
+
+function visitorId() {
+    try {
+        const existing = localStorage.getItem(VISITOR_KEY) || '';
+        if (/^[0-9a-f-]{36}$/i.test(existing)) return existing;
+        const id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : fallbackVisitorId();
+        localStorage.setItem(VISITOR_KEY, id);
+        return id;
+    } catch (error) {
+        return '';
+    }
+}
+
+function activeCampaign() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(CAMPAIGN_KEY) || 'null');
+        if (!saved || !/^[a-z0-9-]{1,40}$/.test(saved.code || '')) return null;
+        if (Date.now() - saved.at > CAMPAIGN_MS) {
+            localStorage.removeItem(CAMPAIGN_KEY);
+            return null;
+        }
+        return saved;
+    } catch (error) {
+        return null;
+    }
+}
+
+// The first ad link in a seven-day window is the one that gets the credit.
+function rememberCampaign() {
+    const code = (new URLSearchParams(location.search).get('c') || '').trim().toLowerCase();
+    if (!/^[a-z0-9-]{1,40}$/.test(code)) return;
+    if (activeCampaign()) return;
+    try {
+        localStorage.setItem(CAMPAIGN_KEY, JSON.stringify({
+            code,
+            at: Date.now(),
+            fbclid: (new URLSearchParams(location.search).get('fbclid') || '').slice(0, 200),
+            listened: false,
+        }));
+    } catch (error) {}
+}
+
+function postEvent(body) {
     // Automated browsers (crawlers, test tools) report navigator.webdriver.
     if (navigator.doNotTrack === '1' || navigator.webdriver) return;
-    const payload = JSON.stringify({
-        event: name,
-        path: props.path || location.pathname,
-        program: props.program || '',
-        episode: props.episode || '',
-        station: props.station || '',
-        hour: props.hour ?? '',
-        device: window.matchMedia('(max-width: 768px)').matches ? 'mobile' : 'desktop',
-    });
+    const payload = JSON.stringify(body);
     // text/plain avoids a CORS preflight, which sendBeacon cannot complete cross-origin
     // (needed for the local analytics server during development).
     const blob = new Blob([payload], { type: 'text/plain' });
@@ -129,6 +183,61 @@ function track(name, props = {}) {
         keepalive: true,
         mode: 'cors',
     }).catch(() => {});
+}
+
+function track(name, props = {}) {
+    postEvent({
+        event: name,
+        path: props.path || location.pathname,
+        program: props.program || '',
+        episode: props.episode || '',
+        station: props.station || '',
+        hour: props.hour ?? '',
+        device: window.matchMedia('(max-width: 768px)').matches ? 'mobile' : 'desktop',
+    });
+}
+
+function postCampaign(name, extra = {}) {
+    const campaign = activeCampaign();
+    const id = visitorId();
+    if (!campaign || !id) return;
+    const eventId = `${name}.${campaign.code}.${campaign.at}`;
+    postEvent({
+        event: name,
+        path: location.pathname,
+        program: extra.program || '',
+        episode: '',
+        station: '',
+        hour: '',
+        device: window.matchMedia('(max-width: 768px)').matches ? 'mobile' : 'desktop',
+        campaign: campaign.code,
+        visitor: id,
+        fbclid: campaign.fbclid || '',
+        fbp: cookieValue('_fbp'),
+        fbc: cookieValue('_fbc'),
+        eventId,
+    });
+    if (name === 'ouviu' && typeof fbq === 'function') {
+        fbq('trackCustom', 'Listened', {
+            campaign: campaign.code,
+            program: extra.program || '',
+        }, { eventID: eventId });
+    }
+}
+
+function trackCampaignArrival() {
+    if (!activeCampaign()) return;
+    postCampaign('chegada', { program: currentLiveProgramTitle() });
+}
+
+function noteCampaignListen() {
+    const campaign = activeCampaign();
+    if (!campaign || campaign.listened) return;
+    campaign.listened = true;
+    try {
+        localStorage.setItem(CAMPAIGN_KEY, JSON.stringify(campaign));
+    } catch (error) {}
+    postCampaign('ouviu', { program: currentLiveProgramTitle() || 'Ao Vivo' });
 }
 
 function episodePathFor(url) {
@@ -185,6 +294,7 @@ function flushLiveMinutes() {
     let minutes = Math.floor(elapsed / LIVE_HEARTBEAT_MS);
     // Short sessions still count: after 30s with no full minute yet, credit one.
     if (minutes === 0 && elapsed >= 30 * 1000) minutes = 1;
+    if (elapsed >= LIVE_HEARTBEAT_MS) noteCampaignListen();
     while (liveMinutesSent < minutes) {
         liveMinutesSent += 1;
         track('ao_vivo_5min', liveTrackProps());
@@ -282,6 +392,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
     initializePage();
+    trackCampaignArrival();
 });
 
 // Handle browser back/forward buttons
@@ -294,8 +405,10 @@ window.addEventListener('popstate', (e) => {
     updateBackButtonVisibility();
 });
 
-// Initialize with current URL in history
-history.replaceState({ url: window.location.pathname }, '', window.location.pathname);
+// Keep ?c= and fbclid on the first page so the pixel can read the click.
+rememberCampaign();
+const arrivedAt = window.location.pathname + window.location.search;
+history.replaceState({ url: arrivedAt }, '', arrivedAt);
 updateBackButtonVisibility();
 
 const STREAM_CONFIG = {
@@ -951,6 +1064,7 @@ stream.addEventListener('timeupdate', () => {
     pendingPlay.last = now;
     if (pendingPlay.listened >= PLAY_COUNT_SECONDS) {
         track('episodio_play', pendingPlay.meta);
+        noteCampaignListen();
         pendingPlay = null;
     }
 });
